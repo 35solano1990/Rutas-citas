@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#102937">
+<title>RutaCita · Transporte público</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#e9f0ef;color:#122938;font:16px system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:0 16px 40px}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:18px 0 12px}
+h1,h2,p{margin:0}h1{font-size:1.65rem;letter-spacing:-.05em}h2{font-size:1.13rem}
+small,.muted{color:#405965}
+.badge{background:#d9e9e4;border-radius:30px;padding:7px 11px;font-size:.82rem;font-weight:700;white-space:nowrap}
+nav{display:flex;gap:4px;background:#dbe6e4;border-radius:13px;padding:4px;margin-bottom:12px}
+button,select,input{font:inherit;border-radius:10px;min-height:44px}
+button{background:#102937;color:white;border:0;padding:9px 14px;font-weight:700;cursor:pointer}
+nav button{flex:1;color:#284654;background:transparent}nav button[aria-pressed=true]{background:#102937;color:white}
+:focus-visible{outline:3px solid #087d77;outline-offset:3px}
+.map{position:relative;border-radius:18px;overflow:hidden;box-shadow:0 6px 20px #1a363b26;background:#dce8de;height:50vh;height:50dvh;min-height:220px}
+canvas{height:100%;width:100%;display:block}
+.map-tag{position:absolute;top:10px;left:10px;background:white;border-radius:8px;padding:7px 9px;font-size:.78rem;font-weight:700}
+.controls,.card{background:#fff;border-radius:14px;padding:14px;margin-top:12px}
+.controls p{margin:8px 0 0}
+label{display:block;font-weight:650;margin:10px 0 5px}
+input,select{display:block;width:100%;border:1px solid #9aafaf;padding:8px 10px;background:#fff;color:#122938}
+summary{cursor:pointer;min-height:32px;font-weight:700}
+summary .status{display:inline-block;margin:4px 0 4px 6px}
+.status{color:#fff;padding:4px 8px;border-radius:8px;font-size:.8rem}
+.blue{background:#1454bc}.red{background:#ac2637}
+.card p{margin-top:6px}.legend{font-size:.86rem;padding:10px 0 0;line-height:1.55}
+.legend span{margin-right:10px}
+.form-grid{display:grid;grid-template-columns:1fr 1fr;gap:0 10px}
+form button{margin-top:12px}
+#search{margin:4px 0 12px}
+#result{margin-top:8px}
+[hidden]{display:none!important}
+@media(max-width:350px){.form-grid{grid-template-columns:1fr}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<main>
+<header><h1>RutaCita</h1><span class="badge">Transporte · Demostración</span></header>
+<nav aria-label="Perfil de demostración">
+<button id="passenger-tab" aria-pressed="true" aria-controls="passenger">Pasajero</button>
+<button id="driver-tab" aria-pressed="false" aria-controls="driver">Conductor</button>
+</nav>
+<div id="passenger">
+<div class="map">
+<canvas id="map" role="img" aria-label="Mapa esquemático de demostración. La lista de abajo muestra los estados y tiempos de las unidades."></canvas>
+<span class="map-tag">Mapa simulado · Tu punto de espera</span>
+</div>
+<div class="legend"><span class="status blue">Con viaje</span><span class="status red">Sin viaje o fuera de servicio</span><span>◆ Punto de espera</span></div>
+<label for="search">Buscar rutas registradas en esta prueba</label>
+<input type="search" id="search" placeholder="Número, origen o destino">
+<h2 id="result" aria-live="polite"></h2>
+<div id="units"></div>
+<div class="controls">
+<button id="geo">Probar mi ubicación</button>
+<p id="geo-status" class="muted" role="status">El GPS del teléfono se prueba por separado del mapa simulado.</p>
+</div>
+</div>
+<div id="driver" hidden>
+<div class="controls">
+<h2>Estado de la unidad</h2>
+<label for="unit-select">Unidad de demostración</label><select id="unit-select"></select>
+<label for="status-select">Estado</label>
+<select id="status-select"><option value="active">Con viaje</option><option value="idle">Sin viaje · Disponible</option><option value="off">Fuera de servicio</option></select>
+<p class="muted">El mapa muestra las tres unidades en movimiento. Los minutos estimados aparecen para las unidades con viaje.</p>
+</div>
+<form id="route-form" class="controls">
+<h2>Registrar ruta de ida y vuelta</h2>
+<div class="form-grid">
+<div><label for="number">Número o nombre</label><input id="number" maxlength="32" required></div>
+<div><label for="start">Punto de partida</label><input id="start" maxlength="70" required></div>
+<div><label for="end">Punto final</label><input id="end" maxlength="70" required></div>
+</div>
+<label for="outbound">Recorrido de ida</label><input id="outbound" placeholder="Calles o puntos de referencia" maxlength="180" required>
+<label for="inbound">Recorrido de regreso</label><input id="inbound" placeholder="Calles o puntos de referencia" maxlength="180" required>
+<button>Guardar ruta en este dispositivo</button>
+<p id="form-status" role="status"></p>
+</form>
+</div>
+</main>
+<script>
+'use strict';
+const get = id => document.getElementById(id);
+const demo = {id:'demo',number:'115',start:'Terminal',end:'Colonia',outbound:'Terminal → Colonia',inbound:'Colonia → Terminal'};
+const labels = {active:'Con viaje',idle:'Sin viaje · Disponible',off:'Fuera de servicio'};
+const units = [
+  {name:'Unidad 01',type:'Coaster',driver:'Conductor de prueba A',minutes:4,status:'active',y:.29},
+  {name:'Unidad 02',type:'Bus',driver:'Conductor de prueba B',minutes:9,status:'active',y:.52},
+  {name:'Unidad 03',type:'Coaster',driver:'Conductor de prueba C',minutes:12,status:'idle',y:.75}
+];
+const routeKey = 'rutacita.transporte.routes.v1';
+const unitKey = 'rutacita.transporte.units.v1';
+
+function readLocal(key, fallback) {
+  try {
+    const value = JSON.parse(localStorage.getItem(key));
+    return Array.isArray(value) ? value : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveLocal(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const routes = [demo, ...readLocal(routeKey, [])];
+readLocal(unitKey, []).forEach((status, index) => {
+  if (units[index] && Object.hasOwn(labels, status)) units[index].status = status;
+});
+
+function node(tag, value, className) {
+  const element = document.createElement(tag);
+  element.textContent = value;
+  if (className) element.className = className;
+  return element;
+}
+
+const normalize = value => value.normalize('NFD').replace(/\p{Diacritic}/gu,'').toLowerCase().trim();
+function matchingRoutes() {
+  const query = normalize(get('search').value);
+  return routes.filter(route => normalize([route.number,route.start,route.end,route.outbound,route.inbound].join(' ')).includes(query));
+}
+
+function render() {
+  const matches = matchingRoutes();
+  get('result').textContent = matches.includes(demo)
+    ? `3 unidades acercándose, ${units.filter(unit => unit.status === 'active').length} en servicio`
+    : matches.length ? 'Rutas registradas' : 'No encontramos rutas con esa búsqueda';
+  const list = get('units');
+  list.replaceChildren();
+  for (const route of matches) {
+    const card = node('section','','card');
+    card.append(node('h2',`Ruta ${route.number} · ${route.start} ↔ ${route.end}`));
+    const itinerary = node('details','');
+    itinerary.append(node('summary','Recorrido de ida y vuelta'),node('p',`Ida · ${route.outbound}`),node('p',`Vuelta · ${route.inbound}`));
+    card.append(itinerary);
+    if (route === demo) {
+      const ordered = [...units].sort((a,b) => Number(b.status === 'active') - Number(a.status === 'active') || a.minutes - b.minutes);
+      for (const unit of ordered) {
+        const detail = node('details','');
+        const summary = node('summary',`${unit.name} · ${unit.type}`);
+        summary.append(node('span',labels[unit.status],`status ${unit.status === 'active' ? 'blue' : 'red'}`));
+        if (unit.status === 'active') summary.append(document.createTextNode(` · ${unit.minutes} min`));
+        detail.append(summary,node('p',unit.driver));
+        card.append(detail);
+      }
+    } else {
+      card.append(node('p','Sin unidades vinculadas en esta prueba.','muted'));
+    }
+    list.append(card);
+  }
+}
+
+function switchProfile(profile) {
+  for (const name of ['passenger','driver']) {
+    get(name).hidden = profile !== name;
+    get(name + '-tab').setAttribute('aria-pressed',String(profile === name));
+  }
+  draw(performance.now());
+}
+
+get('passenger-tab').onclick = () => switchProfile('passenger');
+get('driver-tab').onclick = () => switchProfile('driver');
+get('search').oninput = render;
+
+for (const [index,unit] of units.entries()) {
+  get('unit-select').add(new Option(`${unit.name} · ${unit.type}`,String(index)));
+}
+function selectedUnit() { return units[Number(get('unit-select').value)]; }
+get('unit-select').onchange = () => { get('status-select').value = selectedUnit().status; };
+get('status-select').value = selectedUnit().status;
+get('status-select').onchange = () => {
+  selectedUnit().status = get('status-select').value;
+  saveLocal(unitKey, units.map(unit => unit.status));
+  render();
+};
+
+get('route-form').onsubmit = event => {
+  event.preventDefault();
+  const fields = ['number','start','end','outbound','inbound'];
+  const route = Object.fromEntries(fields.map(key => [key,get(key).value.trim()]));
+  if (fields.some(key => !route[key])) {
+    get('form-status').textContent = 'Completá todos los campos de la ruta.';
+    return;
+  }
+  if (routes.some(entry => normalize(entry.number) === normalize(route.number))) {
+    get('form-status').textContent = 'Ya existe una ruta con ese número o nombre.';
+    return;
+  }
+  const saved = saveLocal(routeKey,[...routes.slice(1),route]);
+  routes.push(route);
+  event.currentTarget.reset();
+  get('form-status').textContent = saved ? 'Ruta guardada. Podés buscarla desde Pasajero.' : 'Ruta agregada para esta sesión. El navegador bloqueó el guardado.';
+  render();
+};
+
+get('geo').onclick = () => {
+  const status = get('geo-status');
+  if (!navigator.geolocation || !window.isSecureContext) {
+    status.textContent = 'Para probar el GPS, abrí la página en un navegador que permita ubicación en este contexto.';
+    return;
+  }
+  status.textContent = 'Buscando tu ubicación…';
+  navigator.geolocation.getCurrentPosition(({coords}) => {
+    status.textContent = `Ubicación del teléfono · ${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)} · precisión estimada ${Math.round(coords.accuracy)} m.`;
+  }, error => {
+    status.textContent = error.code === 1 ? 'Permití el acceso a la ubicación en el navegador para probar el GPS.' : 'No se pudo obtener una posición. Podés seguir usando el mapa simulado.';
+  }, {timeout:10000});
+};
+
+const canvas = get('map');
+const ctx = canvas.getContext('2d');
+const motion = matchMedia('(prefers-reduced-motion: reduce)');
+function line(points,width,color) {
+  ctx.beginPath();
+  ctx.moveTo(...points[0]);
+  for (const point of points.slice(1)) ctx.lineTo(...point);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.stroke();
+}
+function draw(time) {
+  if (get('passenger').hidden) return;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  const scale = Math.min(2, window.devicePixelRatio || 1);
+  if (canvas.width !== Math.round(w * scale) || canvas.height !== Math.round(h * scale)) {
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(h * scale);
+  }
+  ctx.setTransform(scale,0,0,scale,0,0);
+  ctx.fillStyle='#dde8dc';
+  ctx.fillRect(0,0,w,h);
+  for(let x=22;x<w+45;x+=55) line([[x-60,0],[x+35,h]],8,'#f8faf7');
+  for(let y=50;y<h+30;y+=44) line([[0,y-28],[w,y+18]],7,'#f8faf7');
+  const stop = [w*.79,h*.52];
+  for (const unit of units) {
+    const start=[w*.1,h*unit.y];
+    line([start,stop,[w*.99,h*.52]],5,'#7d9e9f');
+  }
+  if (matchingRoutes().includes(demo)) {
+    units.forEach((unit,index) => {
+      const phase = motion.matches ? .48-index*.1 : .15+((time/23000+(2-index)*.21)%1)*.72;
+      const x = w*.1+(stop[0]-w*.1)*phase;
+      const y = h*unit.y+(stop[1]-h*unit.y)*phase;
+      ctx.beginPath();
+      ctx.arc(x,y,14,0,Math.PI*2);
+      ctx.fillStyle = unit.status === 'active' ? '#1454bc' : '#ac2637';
+      ctx.fill();
+      ctx.strokeStyle='#fff';
+      ctx.lineWidth=2;
+      ctx.stroke();
+      ctx.font='bold 13px system-ui';
+      ctx.textAlign='center';
+      ctx.fillStyle='#fff';
+      ctx.fillText(String(index+1),x,y+4);
+    });
+  }
+  ctx.fillStyle='#102937';
+  ctx.save();
+  ctx.translate(...stop);
+  ctx.rotate(Math.PI/4);
+  ctx.fillRect(-8,-8,16,16);
+  ctx.restore();
+}
+
+render();
+draw(performance.now());
+setInterval(() => draw(performance.now()),100);
+</script>
+</body>
+</html>
