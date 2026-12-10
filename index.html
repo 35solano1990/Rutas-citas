@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#102937">
 <title>RutaCita · Transporte público</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <style>
 *{box-sizing:border-box}
 body{margin:0;background:#e9f0ef;color:#122938;font:16px system-ui,sans-serif}
@@ -19,6 +21,15 @@ button{background:#102937;color:white;border:0;padding:9px 14px;font-weight:700;
 nav button{flex:1;color:#284654;background:transparent}nav button[aria-pressed=true]{background:#102937;color:white}
 :focus-visible{outline:3px solid #087d77;outline-offset:3px}
 .map{position:relative;border-radius:18px;overflow:hidden;box-shadow:0 6px 20px #1a363b26;background:#dce8de;height:50vh;height:50dvh;min-height:220px}
+.passenger-map{height:100%;background:#dce8de}
+.passenger-pin{display:grid;place-items:center;background:#102937;border:2px solid white;border-radius:7px;box-shadow:0 2px 7px #10293780}
+.passenger-avatar{position:relative;width:26px;height:26px}
+.passenger-avatar::before,.passenger-avatar::after{content:"";position:absolute;left:50%;transform:translateX(-50%);background:white}
+.passenger-avatar::before{width:9px;height:9px;top:2px;border-radius:50%}
+.passenger-avatar::after{width:17px;height:10px;bottom:2px;border-radius:7px 7px 2px 2px}
+#location-controls{margin-top:10px}
+#demo-trips{margin-top:12px}
+#demo-trips .map{height:260px;margin-top:8px}
 canvas{height:100%;width:100%;display:block}
 .map-tag{position:absolute;top:10px;left:10px;background:white;border-radius:8px;padding:7px 9px;font-size:.78rem;font-weight:700}
 .controls,.card{background:#fff;border-radius:14px;padding:14px;margin-top:12px}
@@ -49,18 +60,25 @@ form button{margin-top:12px}
 </nav>
 <div id="passenger">
 <div class="map">
+<div id="passenger-map" class="passenger-map" role="region" aria-label="Mapa de la ubicación del pasajero"></div>
+</div>
+<div id="location-controls" class="controls">
+<button id="geo">Mostrar mi ubicación</button>
+<p id="geo-status" class="muted" role="status">Permití el acceso al GPS para ver tu punto de espera.</p>
+<p id="map-status" class="muted" role="status" hidden></p>
+</div>
+<details id="demo-trips">
+<summary>Ver mapa de unidades simuladas</summary>
+<div class="map">
 <canvas id="map" role="img" aria-label="Mapa esquemático de demostración. La lista de abajo muestra los estados y tiempos de las unidades."></canvas>
-<span class="map-tag">Mapa simulado · Tu punto de espera</span>
+<span class="map-tag">Mapa simulado · Ruta 115</span>
 </div>
 <div class="legend"><span class="status blue">Con viaje</span><span class="status red">Sin viaje o fuera de servicio</span><span>◆ Punto de espera</span></div>
+</details>
 <label for="search">Buscar rutas registradas en esta prueba</label>
 <input type="search" id="search" placeholder="Número, origen o destino">
 <h2 id="result" aria-live="polite"></h2>
 <div id="units"></div>
-<div class="controls">
-<button id="geo">Probar mi ubicación</button>
-<p id="geo-status" class="muted" role="status">El GPS del teléfono se prueba por separado del mapa simulado.</p>
-</div>
 </div>
 <div id="driver" hidden>
 <div class="controls">
@@ -168,7 +186,10 @@ function switchProfile(profile) {
     get(name).hidden = profile !== name;
     get(name + '-tab').setAttribute('aria-pressed',String(profile === name));
   }
-  draw(performance.now());
+  if (profile === 'passenger') {
+    passengerMap?.invalidateSize({pan:false});
+    draw(performance.now());
+  }
 }
 
 get('passenger-tab').onclick = () => switchProfile('passenger');
@@ -206,18 +227,76 @@ get('route-form').onsubmit = event => {
   render();
 };
 
-get('geo').onclick = () => {
-  const status = get('geo-status');
-  if (!navigator.geolocation || !window.isSecureContext) {
-    status.textContent = 'Para probar el GPS, abrí la página en un navegador que permita ubicación en este contexto.';
+let passengerMap;
+let passengerMarker;
+let accuracyCircle;
+const mapStatus = get('map-status');
+
+function showMapMessage(message) {
+  mapStatus.textContent = message;
+  mapStatus.hidden = !message;
+}
+
+function initializePassengerMap() {
+  const leaflet = window.L;
+  if (passengerMap || !leaflet) return;
+  passengerMap = leaflet.map('passenger-map', {scrollWheelZoom:false}).setView([13.70,-89.23], 12);
+  const tiles = leaflet.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom:19,
+    attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+  });
+  tiles.on('tileerror', () => showMapMessage('Algunas calles del mapa no pudieron cargar. Revisá tu conexión.'));
+  tiles.on('tileload', () => showMapMessage(''));
+  tiles.addTo(passengerMap);
+}
+
+function showPassengerPosition(coords) {
+  initializePassengerMap();
+  if (!passengerMap) {
+    showMapMessage('El mapa no pudo cargar. Recargá la página con conexión a internet.');
     return;
   }
+  const leaflet = window.L;
+  const latLng = [coords.latitude, coords.longitude];
+  if (passengerMarker) {
+    passengerMarker.setLatLng(latLng);
+    accuracyCircle.setLatLng(latLng).setRadius(coords.accuracy);
+  } else {
+    const icon = leaflet.divIcon({
+      className:'passenger-pin',
+      html:'<span class="passenger-avatar" aria-hidden="true"></span>',
+      iconSize:[36,36],
+      iconAnchor:[18,18]
+    });
+    accuracyCircle = leaflet.circle(latLng, {radius:coords.accuracy,color:'#1454bc',fillOpacity:.12,interactive:false}).addTo(passengerMap);
+    passengerMarker = leaflet.marker(latLng, {icon,title:'Tu ubicación',alt:'Tu ubicación',zIndexOffset:1000})
+      .bindPopup('Tu punto de espera').addTo(passengerMap);
+  }
+  passengerMap.fitBounds(accuracyCircle.getBounds(), {maxZoom:17,padding:[28,28],animate:false});
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  initializePassengerMap();
+  if (!passengerMap) showMapMessage('El mapa no pudo cargar. Recargá la página con conexión a internet.');
+});
+
+get('geo').onclick = () => {
+  const status = get('geo-status');
+  const button = get('geo');
+  if (!navigator.geolocation || !window.isSecureContext) {
+    status.textContent = 'Abrí RutaCita desde su enlace HTTPS en un navegador que permita usar la ubicación.';
+    return;
+  }
+  button.disabled = true;
   status.textContent = 'Buscando tu ubicación…';
   navigator.geolocation.getCurrentPosition(({coords}) => {
-    status.textContent = `Ubicación del teléfono · ${coords.latitude.toFixed(5)}, ${coords.longitude.toFixed(5)} · precisión estimada ${Math.round(coords.accuracy)} m.`;
+    button.disabled = false;
+    status.textContent = `Ubicación del teléfono · precisión estimada de ${Math.round(coords.accuracy)} metros.`;
+    showPassengerPosition(coords);
   }, error => {
-    status.textContent = error.code === 1 ? 'Permití el acceso a la ubicación en el navegador para probar el GPS.' : 'No se pudo obtener una posición. Podés seguir usando el mapa simulado.';
-  }, {timeout:10000});
+    button.disabled = false;
+    status.textContent = error.code === 1 ? 'Permití el acceso a la ubicación en Brave y volvé a intentar.' : 'No se pudo obtener una posición. Revisá que la ubicación esté activada y volvé a intentar.';
+  }, {enableHighAccuracy:true,timeout:10000});
 };
 
 const canvas = get('map');
@@ -232,7 +311,7 @@ function line(points,width,color) {
   ctx.stroke();
 }
 function draw(time) {
-  if (get('passenger').hidden) return;
+  if (get('passenger').hidden || !get('demo-trips').open) return;
   const w = canvas.clientWidth, h = canvas.clientHeight;
   if (!w || !h) return;
   const scale = Math.min(2, window.devicePixelRatio || 1);
@@ -276,6 +355,7 @@ function draw(time) {
   ctx.restore();
 }
 
+get('demo-trips').addEventListener('toggle', () => draw(performance.now()));
 render();
 draw(performance.now());
 setInterval(() => draw(performance.now()),100);
