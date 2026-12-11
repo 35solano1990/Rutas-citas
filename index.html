@@ -31,7 +31,9 @@ nav button{flex:1;color:#284654;background:transparent}nav button[aria-pressed=t
 #demo-trips{margin-top:12px}
 #demo-trips .map{height:260px;margin-top:8px}
 canvas{height:100%;width:100%;display:block}
-.map-tag{position:absolute;top:10px;left:10px;background:white;border-radius:8px;padding:7px 9px;font-size:.78rem;font-weight:700}
+.unit-pin{position:absolute;display:grid;place-items:center;width:44px;height:44px;min-height:44px;padding:0;border:2px solid #fff;border-radius:50%;transform:translate(-50%,-50%);box-shadow:0 2px 7px #10293760}
+.unit-pin:focus-visible{z-index:1}
+.map-tag{pointer-events:none;position:absolute;top:10px;left:10px;background:white;border-radius:8px;padding:7px 9px;font-size:.78rem;font-weight:700}
 .controls,.card{background:#fff;border-radius:14px;padding:14px;margin-top:12px}
 .controls p{margin:8px 0 0}
 label{display:block;font-weight:650;margin:10px 0 5px}
@@ -46,6 +48,14 @@ summary .status{display:inline-block;margin:4px 0 4px 6px}
 form button{margin-top:12px}
 #search{margin:4px 0 12px}
 #result{margin-top:8px}
+dialog{width:min(440px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:auto;padding:18px;border:0;border-radius:16px;color:#122938;box-shadow:0 12px 42px #10293755}
+dialog::backdrop{background:#10293790}
+.dialog-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}
+.dialog-head form button{margin:0;background:#e2edeb;color:#102937}
+.unit-info{display:grid;grid-template-columns:auto 1fr;gap:8px 12px;margin:16px 0}
+.unit-info dt{color:#405965}
+.unit-info dd{margin:0;font-weight:650}
+#demo-messages{padding-left:22px;overflow-wrap:anywhere}
 [hidden]{display:none!important}
 @media(max-width:350px){.form-grid{grid-template-columns:1fr}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
@@ -71,6 +81,7 @@ form button{margin-top:12px}
 <summary>Ver mapa de unidades simuladas</summary>
 <div class="map">
 <canvas id="map" role="img" aria-label="Mapa esquemático de demostración. La lista de abajo muestra los estados y tiempos de las unidades."></canvas>
+<div id="unit-pins" role="group" aria-label="Unidades simuladas en el mapa"></div>
 <span class="map-tag">Mapa simulado · Ruta 115</span>
 </div>
 <div class="legend"><span class="status blue">Con viaje</span><span class="status red">Sin viaje o fuera de servicio</span><span>◆ Punto de espera</span></div>
@@ -101,6 +112,25 @@ form button{margin-top:12px}
 <p id="form-status" role="status"></p>
 </form>
 </div>
+<dialog id="unit-dialog" aria-labelledby="unit-title">
+<div class="dialog-head">
+<h2 id="unit-title"></h2>
+<form method="dialog"><button type="submit" autofocus>Cerrar</button></form>
+</div>
+<div id="unit-sheet">
+<dl id="unit-information" class="unit-info"></dl>
+<button type="button" id="unit-chat">Chat</button>
+</div>
+<div id="chat-preview" hidden>
+<p class="muted">Chat de prueba. El mensaje se muestra aquí y no se envía a otro teléfono.</p>
+<ul id="demo-messages" aria-label="Mensajes de prueba" aria-live="polite"></ul>
+<form id="demo-chat-form">
+<label for="demo-message">Mensaje</label>
+<input id="demo-message" maxlength="240" required>
+<button>Probar mensaje</button>
+</form>
+</div>
+</dialog>
 </main>
 <script>
 'use strict';
@@ -171,7 +201,10 @@ function render() {
         const summary = node('summary',`${unit.name} · ${unit.type}`);
         summary.append(node('span',labels[unit.status],`status ${unit.status === 'active' ? 'blue' : 'red'}`));
         if (unit.status === 'active') summary.append(document.createTextNode(` · ${unit.minutes} min`));
-        detail.append(summary,node('p',unit.driver));
+        const sheet = node('button','Ver ficha');
+        sheet.type = 'button';
+        sheet.onclick = () => showUnit(unit);
+        detail.append(summary,node('p',unit.driver),sheet);
         card.append(detail);
       }
     } else {
@@ -299,6 +332,65 @@ get('geo').onclick = () => {
   }, {enableHighAccuracy:true,timeout:10000});
 };
 
+const unitDialog = get('unit-dialog');
+const previewMessages = new Map();
+let currentUnit;
+
+function showUnit(unit) {
+  currentUnit = unit;
+  get('unit-title').textContent = unit.name;
+  get('unit-sheet').hidden = false;
+  get('chat-preview').hidden = true;
+  const info = get('unit-information');
+  info.replaceChildren();
+  const fields = [
+    ['Ruta', `${demo.number} · ${demo.start} ↔ ${demo.end}`],
+    ['Vehículo', unit.type],
+    ['Conductor', unit.driver],
+    ['Estado', labels[unit.status]],
+    ['Llegada estimada', unit.status === 'active' ? `${unit.minutes} min` : 'Sin estimación']
+  ];
+  for (const [name,value] of fields) {
+    info.append(node('dt',name),node('dd',value));
+  }
+  unitDialog.showModal();
+}
+
+function renderPreviewMessages() {
+  get('demo-messages').replaceChildren(
+    ...(previewMessages.get(currentUnit) || []).map(message => node('li', `Vos: ${message}`))
+  );
+}
+
+get('unit-chat').onclick = () => {
+  get('unit-title').textContent = `Chat · ${currentUnit.name}`;
+  get('unit-sheet').hidden = true;
+  get('chat-preview').hidden = false;
+  get('demo-chat-form').reset();
+  renderPreviewMessages();
+  get('demo-message').focus();
+};
+
+get('demo-chat-form').onsubmit = event => {
+  event.preventDefault();
+  const message = get('demo-message').value.trim();
+  if (!message) return;
+  const messages = previewMessages.get(currentUnit) || [];
+  messages.push(message);
+  previewMessages.set(currentUnit,messages);
+  renderPreviewMessages();
+  event.currentTarget.reset();
+};
+
+const pins = units.map((unit,index) => {
+  const pin = node('button',String(index+1),'unit-pin');
+  pin.type = 'button';
+  pin.setAttribute('aria-label',`Ver ficha de ${unit.name}`);
+  pin.setAttribute('aria-haspopup','dialog');
+  pin.onclick = () => showUnit(unit);
+  get('unit-pins').append(pin);
+  return pin;
+});
 const canvas = get('map');
 const ctx = canvas.getContext('2d');
 const motion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -329,24 +421,17 @@ function draw(time) {
     const start=[w*.1,h*unit.y];
     line([start,stop,[w*.99,h*.52]],5,'#7d9e9f');
   }
-  if (matchingRoutes().includes(demo)) {
-    units.forEach((unit,index) => {
-      const phase = motion.matches ? .48-index*.1 : .15+((time/23000+(2-index)*.21)%1)*.72;
-      const x = w*.1+(stop[0]-w*.1)*phase;
-      const y = h*unit.y+(stop[1]-h*unit.y)*phase;
-      ctx.beginPath();
-      ctx.arc(x,y,14,0,Math.PI*2);
-      ctx.fillStyle = unit.status === 'active' ? '#1454bc' : '#ac2637';
-      ctx.fill();
-      ctx.strokeStyle='#fff';
-      ctx.lineWidth=2;
-      ctx.stroke();
-      ctx.font='bold 13px system-ui';
-      ctx.textAlign='center';
-      ctx.fillStyle='#fff';
-      ctx.fillText(String(index+1),x,y+4);
-    });
-  }
+  const showPins = matchingRoutes().includes(demo);
+  units.forEach((unit,index) => {
+    const pin = pins[index];
+    pin.hidden = !showPins;
+    if (!showPins) return;
+    const phase = motion.matches ? .48-index*.1 : .12+((time/23000+(2-index)*.23)%1)*.69;
+    pin.style.left = `${w*.1+(stop[0]-w*.1)*phase}px`;
+    pin.style.top = `${h*unit.y+(stop[1]-h*unit.y)*phase}px`;
+    pin.classList.toggle('blue',unit.status === 'active');
+    pin.classList.toggle('red',unit.status !== 'active');
+  });
   ctx.fillStyle='#102937';
   ctx.save();
   ctx.translate(...stop);
